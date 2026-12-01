@@ -256,6 +256,18 @@
       opacity: 0.65;
     }
 
+    .undecided-note {
+      text-align: center;
+      font-size: 0.95rem;
+      color: #555;
+      background: #fff;
+      border: 1px dashed #c8ccd0;
+      border-radius: 10px;
+      padding: 16px;
+      margin-bottom: 16px;
+      line-height: 1.7;
+    }
+
     /* --- Fixed CTA --- */
     .fixed-cta {
       position: fixed;
@@ -314,7 +326,7 @@
 <body>
   <header>
     <h1>定例会 & 運営委員会 スケジュール</h1>
-    <p>2026年3月 - 2027年2月</p>
+    <p id="period"></p>
   </header>
 
   <div class="schedule-container">
@@ -347,43 +359,37 @@
   <script>
     const SHEET_CSV_URL = 'https://docs.google.com/spreadsheets/d/e/2PACX-1vQOIuvMihEfsLO3qdbN7TMPdB87Hz3BYjU1gTUJpKDVhxHtnPEoDxG8ZW1J91PsEAeWeQV1C4gWo_oA/pub?gid=0&single=true&output=csv';
 
-    function getCurrentMonth() {
-      const now = new Date();
-      return `${now.getMonth() + 1}月`;
+    // 年と月を1つの数にする（2026年12月 → 2026*12+11）。前後の比較に使う
+    function monthKey(year, monthNum) {
+      return year * 12 + (monthNum - 1);
     }
 
-    function isMonthPast(monthLabel) {
-      const monthNum = parseInt(monthLabel);
+    // 月の状態: 'current'（今月）/ 'past'（終了）/ ''（これから）
+    // 年はスプシC列の日付から決める。月の名前だけでは判定しない
+    function getMonthStatus(month) {
       const now = new Date();
-      const currentYear = now.getFullYear();
-      const currentMonth = now.getMonth() + 1;
-
-      let eventYear;
-      if (monthNum >= 3) {
-        eventYear = 2026;
-      } else {
-        eventYear = 2027;
-      }
-
-      if (eventYear < currentYear) return true;
-      if (eventYear > currentYear) return false;
-      return monthNum < currentMonth;
-    }
-
-    function getMonthStatus(monthLabel) {
-      const current = getCurrentMonth();
-      if (monthLabel === current) return 'current';
-      if (isMonthPast(monthLabel)) return 'past';
+      const nowKey = monthKey(now.getFullYear(), now.getMonth() + 1);
+      const key = monthKey(month.year, month.monthNum);
+      if (key === nowKey) return 'current';
+      if (key < nowKey) return 'past';
       return '';
     }
 
+    function escapeHtml(text) {
+      return String(text)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;');
+    }
+
     function renderInfoItem(label, value, valueClass) {
-      return `<div class="info-item"><span class="info-label">${label}</span><span class="info-value ${valueClass || ''}">${value}</span></div>`;
+      return `<div class="info-item"><span class="info-label">${label}</span><span class="info-value ${valueClass || ''}">${escapeHtml(value)}</span></div>`;
     }
 
     function renderMonthCard(month, status) {
       let html = `<div class="month-card">`;
-      html += `<div class="month-header ${status}">${month.month}</div>`;
+      html += `<div class="month-header ${status}">${month.year}年${month.monthNum}月</div>`;
 
       for (const ev of month.events) {
         const isCommittee = ev.type.includes('運営');
@@ -394,9 +400,9 @@
         const venueClass = ev.venue ? '' : 'tbd';
 
         html += `<div class="event-row">`;
-        html += `  <span class="event-badge ${badgeClass}">${badgeLabel}</span>`;
+        html += `  <span class="event-badge ${badgeClass}">${escapeHtml(badgeLabel)}</span>`;
         html += `  <div class="event-detail">`;
-        html += `    <div class="event-date">${ev.date}</div>`;
+        html += `    <div class="event-date">${escapeHtml(ev.date)}</div>`;
         html += `    <div class="event-info">`;
         html += renderInfoItem('会場', venueText, venueClass);
         if (ev.time) {
@@ -423,22 +429,36 @@
 
     function renderSchedule(data) {
       const container = document.getElementById('schedule-body');
-      const upcoming = [];
       const past = [];
+      let html = '';
+      let undecided = []; // 日程（C列）がまだ1件も無い月が続いている間ためておく
+
+      function flushUndecided() {
+        if (undecided.length === 0) return;
+        const first = undecided[0];
+        const last = undecided[undecided.length - 1];
+        const range = undecided.length === 1
+          ? `${first.year}年${first.monthNum}月`
+          : `${first.year}年${first.monthNum}月〜${last.year}年${last.monthNum}月`;
+        html += `<div class="undecided-note">${range}の日程は、決まり次第ここに掲載します。</div>`;
+        undecided = [];
+      }
 
       for (const month of data) {
-        const status = getMonthStatus(month.month);
+        const status = getMonthStatus(month);
         if (status === 'past') {
-          past.push({ month, status });
-        } else {
-          upcoming.push({ month, status });
+          // 終わった月は折りたたみへ。日程の無い月は出さない
+          if (month.events.length > 0) past.push({ month, status });
+          continue;
         }
-      }
-
-      let html = '';
-      for (const { month, status } of upcoming) {
+        if (month.events.length === 0) {
+          undecided.push(month);
+          continue;
+        }
+        flushUndecided();
         html += renderMonthCard(month, status);
       }
+      flushUndecided();
 
       if (past.length > 0) {
         html += `<div class="past-section">`;
@@ -517,7 +537,49 @@
         }
       }
 
-      return months;
+      assignYears(months);
+      return months.filter(m => m.year && m.monthNum);
+    }
+
+    // 各月に年を付ける。
+    // 1) その月の日程（C列）に「2027年」のように年があれば、それを使う
+    // 2) 無ければ、前の月の年を引き継ぐ。月が戻ったら（12月→1月）年を1つ進める
+    // 3) 先頭の月に年が無い時は、後ろの月の年から逆算する
+    function assignYears(months) {
+      for (const m of months) {
+        m.monthNum = parseInt(m.month, 10);
+        m.year = null;
+        for (const ev of m.events) {
+          const found = ev.date.match(/(\d{4})\s*年/) || ev.date.match(/^(\d{4})[\/\-.]/);
+          if (found) { m.year = parseInt(found[1], 10); break; }
+        }
+      }
+
+      // 前から: 年の無い月を埋める
+      for (let i = 1; i < months.length; i++) {
+        const prev = months[i - 1];
+        const cur = months[i];
+        if (cur.year || !prev.year) continue;
+        cur.year = cur.monthNum <= prev.monthNum ? prev.year + 1 : prev.year;
+      }
+
+      // 後ろから: 先頭側に残った年の無い月を埋める
+      for (let i = months.length - 2; i >= 0; i--) {
+        const next = months[i + 1];
+        const cur = months[i];
+        if (cur.year || !next.year) continue;
+        cur.year = cur.monthNum >= next.monthNum ? next.year - 1 : next.year;
+      }
+    }
+
+    // 見出しの期間: 日程の入っている最初の月〜最後の月
+    function renderPeriod(data) {
+      const dated = data.filter(m => m.events.length > 0);
+      const el = document.getElementById('period');
+      if (dated.length === 0) { el.textContent = ''; return; }
+      const first = dated[0];
+      const last = dated[dated.length - 1];
+      el.textContent = `${first.year}年${first.monthNum}月 - ${last.year}年${last.monthNum}月`;
     }
 
     async function loadFromSheet() {
@@ -535,6 +597,7 @@
         if (data.length === 0) throw new Error('データが見つかりませんでした');
 
         renderSchedule(data);
+        renderPeriod(data);
         const now = new Date();
         const timeStr = `${now.getFullYear()}/${now.getMonth()+1}/${now.getDate()} ${now.getHours()}:${String(now.getMinutes()).padStart(2,'0')}`;
         document.getElementById('last-updated').textContent = `最終取得: ${timeStr}`;
